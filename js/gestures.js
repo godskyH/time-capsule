@@ -10,8 +10,75 @@ import { CONFIG, STATE } from './config.js';
 import { particleSystem } from './particle.js';
 import { setStatus, setDebug } from './ui.js';
 
-const WASM_PATH = './vendor/mediapipe/wasm';
-const MODEL_PATH = './vendor/models/hand_landmarker.task';
+/**
+ * 资源按「快 → 慢」排序，逐个探测，第一个通的就用。
+ *
+ * 起因：GitHub Pages 在国内只有 ~160 KB/s，8.7 MB 的 wasm 加 7.8 MB 模型要下两分钟，
+ * 界面一直停在「正在加载手势模型…」，看起来就像卡死了。npmmirror 实测 4–7 MB/s，
+ * 模型走 Google 存储约 780 KB/s，都比 Pages 快一个量级；本地 vendor 作为最后兜底。
+ */
+const WASM_MIRRORS = [
+    'https://registry.npmmirror.com/@mediapipe/tasks-vision/0.10.3/files/wasm',
+    'https://unpkg.com/@mediapipe/tasks-vision@0.10.3/wasm',
+    './vendor/mediapipe/wasm',
+];
+
+const MODEL_MIRRORS = [
+    'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+    './vendor/models/hand_landmarker.task',
+];
+
+/** 探测一个 wasm 目录是否可用（只发 HEAD，不下载正文） */
+async function probeWasmBase(base) {
+    try {
+        const res = await fetch(`${base}/vision_wasm_internal.wasm`, {
+            method: 'HEAD',
+            signal: AbortSignal.timeout(4000),
+        });
+        return res.ok;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 带进度地把模型读进内存，返回 blob URL 交给 MediaPipe。
+ * 用 blob 而不是原地址，是为了避免「预取一遍、MediaPipe 再下一遍」。
+ */
+async function fetchWithProgress(url, label) {
+    const res = await fetch(url, { signal: AbortSignal.timeout(90000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const total = Number(res.headers.get('content-length')) || 0;
+    if (!res.body) return url;
+
+    const reader = res.body.getReader();
+    const chunks = [];
+    let received = 0;
+
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.length;
+        if (total) setStatus(`${label} ${Math.min(99, Math.round((received / total) * 100))}%`);
+    }
+
+    return URL.createObjectURL(new Blob(chunks, { type: 'application/octet-stream' }));
+}
+
+/** 依次尝试各模型源，返回可用的模型地址（blob URL 优先） */
+async function resolveModelPath() {
+    for (let i = 0; i < MODEL_MIRRORS.length; i++) {
+        const url = MODEL_MIRRORS[i];
+        try {
+            return await fetchWithProgress(url, '正在下载手势模型');
+        } catch (err) {
+            console.warn(`[tree] 模型源不可用：${url}`, err);
+        }
+    }
+    throw new Error('所有模型源均失败');
+}
 
 const MODE_LABEL = {
     TREE: '握拳 · 聚成胶囊',
@@ -32,12 +99,39 @@ export async function initGestures() {
     video = document.getElementById('webcam');
 
     try {
-        const vision = await FilesetResolver.forVisionTasks(WASM_PATH);
-        handLandmarker = await HandLandmarker.createFromOptions(vision, {
-            baseOptions: { modelAssetPath: MODEL_PATH, delegate: 'GPU' },
+        // 1) 挑一个能通的 wasm 源（npmmirror 最快，本地兜底）
+        let wasmBase = null;
+        for (const base of WASM_MIRRORS) {
+            if (await probeWasmBase(base)) {
+                wasmBase = base;
+                break;
+            }
+        }
+        if (!wasmBase) throw new Error('没有可用的 wasm 源');
+
+        setStatus('正在加载手势引擎…');
+        const vision = await FilesetResolver.forVisionTasks(wasmBase);
+
+        // 2) 带进度下载模型，再交给 MediaPipe
+        const modelPath = await resolveModelPath();
+        setStatus('正在初始化手势识别…');
+
+        const options = {
+            baseOptions: { modelAssetPath: modelPath },
             runningMode: 'VIDEO',
             numHands: 1,
-        });
+        };
+
+        // 先试 GPU：桌面端明显更流畅；部分机器/集显上 GPU 委托会直接抛错，退回 CPU
+        try {
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                ...options,
+                baseOptions: { ...options.baseOptions, delegate: 'GPU' },
+            });
+        } catch (gpuErr) {
+            console.warn('[tree] GPU 委托不可用，改用 CPU', gpuErr);
+            handLandmarker = await HandLandmarker.createFromOptions(vision, options);
+        }
     } catch (err) {
         console.warn('[tree] 手势模型加载失败，仅鼠标模式可用', err);
         disableWebcamUI('手势模型加载失败 · 鼠标仍可操作');
