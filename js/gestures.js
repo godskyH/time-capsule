@@ -141,6 +141,18 @@ async function startCamera() {
 
     setStatus('正在申请摄像头权限…');
 
+    // 如果这台浏览器之前把这个站点设成「永久拒绝」，getUserMedia 会立刻抛错、
+    // 而且不会再弹授权框。提前问一下权限状态，能给出更准确的指引。
+    try {
+        const perm = await navigator.permissions?.query({ name: 'camera' });
+        if (perm?.state === 'denied') {
+            showGestureHint('此站点已被禁止使用摄像头 · 点地址栏左侧的图标 → 摄像头 → 允许，然后刷新', true);
+            return false;
+        }
+    } catch {
+        // 部分浏览器不支持查询 camera 权限，忽略即可，继续正常申请
+    }
+
     // 浏览器弹授权框后，用户不管它，这个 Promise 会一直挂着 —— 面板就永远
     // 停在「正在申请权限」，看起来像卡死。所以给个两段式提示：先提醒去点允许，
     // 再不济就给出可点的「重试」。
