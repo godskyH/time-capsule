@@ -180,9 +180,14 @@ input[type='file'] {
     background: rgba(0, 0, 0, 0.5);
     padding: 2px 5px;
     pointer-events: none;
-    white-space: nowrap;
+    /* 手势标签很短，但错误原因是整句：必须允许换行，
+       否则会被 nowrap 裁成「…关掉占用它的应用后按「…」」这种半句话 */
+    white-space: normal;
+    word-break: break-word;
+    line-height: 1.35;
+    max-height: 44px;
+    box-sizing: border-box;
     overflow: hidden;
-    text-overflow: ellipsis;
 }
 
 /* ============ 快捷键状态 ============ */
@@ -452,4 +457,10 @@ body.drag-active::after {
 #webcam-retry:disabled {
     opacity: 0.55;
     cursor: default;
+}
+
+
+/* 提示可能占三行，重试按钮要抬到文字上方，别压住它 */
+#webcam-retry {
+    bottom: 54px;
 }

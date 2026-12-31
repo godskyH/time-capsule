@@ -146,7 +146,7 @@ async function startCamera() {
     try {
         const perm = await navigator.permissions?.query({ name: 'camera' });
         if (perm?.state === 'denied') {
-            showGestureHint('此站点已被禁止使用摄像头 · 点地址栏左侧的图标 → 摄像头 → 允许，然后刷新', true);
+            showGestureHint('此站点被禁止用摄像头 · 地址栏图标里改成允许后刷新', true);
             return false;
         }
     } catch {
@@ -159,7 +159,7 @@ async function startCamera() {
     const hints = [
         setTimeout(() => setStatus('等待摄像头授权 · 地址栏若有相机图标请点「允许」'), 6000),
         setTimeout(() => {
-            showGestureHint('还没拿到摄像头 · 点地址栏的相机图标允许，或按「重试」', true);
+            showGestureHint('还没拿到摄像头 · 点地址栏相机图标允许，或点重试', true);
         }, 18000),
     ];
 
@@ -179,11 +179,38 @@ async function startCamera() {
     } catch (err) {
         console.warn('[tree] 摄像头不可用', err);
         showGestureHint(cameraErrorMessage(err), true);
+        // 「被占用」这类问题的解法在页面之外：用户关掉微信/会议软件后回到这一页，
+        // 顺手帮他再试一次，省得还要自己找「重试」按钮
+        retryOnFocusOnce();
         return false;
     } finally {
         hints.forEach(clearTimeout);
     }
 }
+
+/** 页面重新获得焦点时自动重试一次（只挂一次，且 3 秒内不重复触发）。 */
+function retryOnFocusOnce() {
+    let lastAttempt = 0;
+
+    const onFocus = () => {
+        if (cameraStream || retrying) return;
+        const now = Date.now();
+        if (now - lastAttempt < 3000) return;
+        lastAttempt = now;
+        initGestures().catch(() => {});
+    };
+
+    window.addEventListener('focus', onFocus, { once: true });
+}
+
+/** 关掉页面时主动释放摄像头，否则旧标签页会一直占着设备，别处再开就是「被占用」。 */
+function releaseCamera() {
+    cameraStream?.getTracks().forEach((track) => track.stop());
+    cameraStream = null;
+    if (video) video.srcObject = null;
+}
+
+window.addEventListener('pagehide', releaseCamera);
 
 /**
  * 把 getUserMedia 的报错翻译成人话。
@@ -194,17 +221,17 @@ function cameraErrorMessage(err) {
         case 'NotAllowedError':
         case 'PermissionDeniedError':
         case 'SecurityError':
-            return '摄像头权限被拒绝 · 点地址栏的相机图标允许后按「重试」';
+            return '摄像头权限被拒绝 · 点地址栏相机图标允许后重试';
         case 'NotFoundError':
         case 'DevicesNotFoundError':
-            return '没检测到摄像头设备 · 可用鼠标拖拽旋转';
+            return '没检测到摄像头 · 可用鼠标拖拽';
         case 'NotReadableError':
         case 'TrackStartError':
-            return '摄像头被其他程序占用 · 关掉占用它的应用后按「重试」';
+            return '摄像头被占用 · 关掉微信/会议/录屏后点重试';
         case 'OverconstrainedError':
-            return '摄像头不支持所需分辨率 · 按「重试」再试一次';
+            return '摄像头不支持该分辨率 · 点重试';
         default:
-            return `摄像头打不开（${err?.name || '未知错误'}）· 可用鼠标拖拽旋转`;
+            return `摄像头打不开（${err?.name || '未知错误'}）· 可用鼠标操作`;
     }
 }
 
