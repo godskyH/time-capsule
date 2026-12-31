@@ -129,6 +129,21 @@ export async function initGestures() {
 
 /* ---------- 摄像头 ---------- */
 
+/**
+ * 开摄像头。先按「理想 640x480」申请，不行就退回最宽松的 video:true ——
+ * 有些机器/驱动对分辨率或帧率的约束会直接拒绝，而宽松申请能开。
+ */
+async function openCamera() {
+    try {
+        return await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+        });
+    } catch (err) {
+        if (err?.name === 'NotAllowedError' || err?.name === 'SecurityError') throw err;
+        return navigator.mediaDevices.getUserMedia({ video: true });
+    }
+}
+
 async function startCamera() {
     if (!navigator.mediaDevices?.getUserMedia) {
         showGestureHint('此浏览器不支持摄像头 · 可用鼠标拖拽操作', true);
@@ -164,9 +179,7 @@ async function startCamera() {
     ];
 
     try {
-        cameraStream = await navigator.mediaDevices.getUserMedia({
-            video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
-        });
+        cameraStream = await openCamera();
         video.srcObject = cameraStream;
 
         // 等第一帧真的解码出来，否则 MediaPipe 会在空画面上空转
@@ -212,6 +225,16 @@ function releaseCamera() {
 }
 
 window.addEventListener('pagehide', releaseCamera);
+
+// 切到别的标签页时也把摄像头让出来：否则两个标签页互相抢，后开的那个一定报「被占用」。
+// 回到这个页面时再悄悄接回来，用户不会察觉。
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+        releaseCamera();
+    } else if (!cameraStream) {
+        startCamera();
+    }
+});
 
 /**
  * 把 getUserMedia 的报错翻译成人话。
