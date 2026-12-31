@@ -422,3 +422,34 @@ body.drag-active::after {
     color: #eaf5ff;
     box-shadow: 0 0 14px rgba(150, 200, 255, 0.28);
 }
+
+/*
+ * 摄像头面板里的「重试」按钮。
+ * 面板本身是 pointer-events: none（不想挡住拖拽画面），
+ * 所以按钮必须自己把 pointer-events 打开，否则点不到。
+ */
+#webcam-retry {
+    pointer-events: auto;
+    position: absolute;
+    right: 10px;
+    bottom: 38px;
+    padding: 5px 14px;
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    color: #eaf5ff;
+    background: rgba(20, 40, 70, 0.82);
+    border: 1px solid rgba(150, 200, 255, 0.6);
+    border-radius: 3px;
+    cursor: pointer;
+    font-family: inherit;
+}
+
+#webcam-retry:hover {
+    background: rgba(40, 70, 110, 0.9);
+    border-color: rgba(180, 220, 255, 0.85);
+}
+
+#webcam-retry:disabled {
+    opacity: 0.55;
+    cursor: default;
+}

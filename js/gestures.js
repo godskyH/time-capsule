@@ -94,75 +94,198 @@ let handLandmarker = null;
 let video = null;
 let lastVideoTime = -1;
 let consecutiveErrors = 0;
+let cameraStream = null;
+let retrying = false;
 
-/** @returns {Promise<boolean>} 手势是否成功启用 */
+/**
+ * 启用摄像头 + 手势。
+ *
+ * 顺序刻意反过来：先要摄像头、再下模型。
+ * 旧版本是「模型下完才申请摄像头」，模型这十几 MB 一走，用户等一分钟只看到
+ * 一块黑屏；现在摄像头几乎是立刻亮起来，模型在后台继续加载。
+ *
+ * @returns {Promise<boolean>} 手势是否成功启用
+ */
 export async function initGestures() {
     video = document.getElementById('webcam');
+    clearRetryButton();
 
-    try {
-        // 1) 挑一个能通的 wasm 源（npmmirror 最快，本地兜底）
-        let wasmBase = null;
-        for (const base of WASM_MIRRORS) {
-            if (await probeWasmBase(base)) {
-                wasmBase = base;
-                break;
-            }
-        }
-        if (!wasmBase) throw new Error('没有可用的 wasm 源');
+    // 第一优先：把摄像头画面点起来
+    const camOk = await startCamera();
+    if (!camOk) return false;
+    setStatus('摄像头已开启 · 正在准备手势引擎…');
 
-        setStatus('正在加载手势引擎…');
-        const vision = await FilesetResolver.forVisionTasks(wasmBase);
-
-        // 2) 带进度下载模型，再交给 MediaPipe
-        const modelPath = await resolveModelPath();
-        setStatus('正在初始化手势识别…');
-
-        const options = {
-            baseOptions: { modelAssetPath: modelPath },
-            runningMode: 'VIDEO',
-            numHands: 1,
-        };
-
-        // 先试 GPU：桌面端明显更流畅；部分机器/集显上 GPU 委托会直接抛错，退回 CPU
-        try {
-            handLandmarker = await HandLandmarker.createFromOptions(vision, {
-                ...options,
-                baseOptions: { ...options.baseOptions, delegate: 'GPU' },
-            });
-        } catch (gpuErr) {
-            console.warn('[tree] GPU 委托不可用，改用 CPU', gpuErr);
-            handLandmarker = await HandLandmarker.createFromOptions(vision, options);
-        }
-    } catch (err) {
-        console.warn('[tree] 手势模型加载失败，仅鼠标模式可用', err);
-        disableWebcamUI('手势模型加载失败 · 鼠标仍可操作');
+    // 第二优先：模型
+    const modelOk = await ensureLandmarker();
+    if (!modelOk) {
+        showGestureHint('手势模型加载失败 · 鼠标仍可操作（可点「重试」）', true);
         return false;
     }
 
+    setStatus('手势就绪 · 伸手试试');
+    predictWebcam();
+    return true;
+}
+
+/* ---------- 摄像头 ---------- */
+
+async function startCamera() {
     if (!navigator.mediaDevices?.getUserMedia) {
-        disableWebcamUI('此浏览器不支持摄像头 · 鼠标仍可操作');
+        showGestureHint('此浏览器不支持摄像头 · 可用鼠标拖拽操作', true);
+        return false;
+    }
+    if (!window.isSecureContext) {
+        showGestureHint('摄像头需要 HTTPS（或 localhost）才能开启 · 当前页面不满足', true);
         return false;
     }
 
+    setStatus('正在申请摄像头权限…');
+
     try {
-        const stream = await navigator.mediaDevices.getUserMedia({
+        cameraStream = await navigator.mediaDevices.getUserMedia({
             video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
         });
-        video.srcObject = stream;
-        video.addEventListener('loadeddata', predictWebcam, { once: true });
-        setStatus('摄像头已开启，伸手试试');
+        video.srcObject = cameraStream;
+
+        // 等第一帧真的解码出来，否则 MediaPipe 会在空画面上空转
+        await new Promise((resolve) => {
+            if (video.readyState >= 2) resolve();
+            else video.addEventListener('loadeddata', resolve, { once: true });
+        });
+
         return true;
     } catch (err) {
         console.warn('[tree] 摄像头不可用', err);
-        disableWebcamUI('摄像头不可用 · 鼠标仍可操作');
+        showGestureHint(cameraErrorMessage(err), true);
         return false;
     }
 }
 
-function disableWebcamUI(message) {
-    const wrapper = document.getElementById('webcam-wrapper');
-    if (wrapper) wrapper.style.display = 'none';
+/**
+ * 把 getUserMedia 的报错翻译成人话。
+ * 这一步很重要：原始报错是 NotAllowedError 这种，用户看了不知道去哪点。
+ */
+function cameraErrorMessage(err) {
+    switch (err?.name) {
+        case 'NotAllowedError':
+        case 'PermissionDeniedError':
+        case 'SecurityError':
+            return '摄像头权限被拒绝 · 点地址栏的相机图标允许后按「重试」';
+        case 'NotFoundError':
+        case 'DevicesNotFoundError':
+            return '没检测到摄像头设备 · 可用鼠标拖拽旋转';
+        case 'NotReadableError':
+        case 'TrackStartError':
+            return '摄像头被其他程序占用 · 关掉占用它的应用后按「重试」';
+        case 'OverconstrainedError':
+            return '摄像头不支持所需分辨率 · 按「重试」再试一次';
+        default:
+            return `摄像头打不开（${err?.name || '未知错误'}）· 可用鼠标拖拽旋转`;
+    }
+}
+
+/* ---------- 模型 ---------- */
+
+/** 挑一个能通的 wasm 源：npmmirror 最快，unpkg 次之，本地兜底。 */
+async function pickWasmBase() {
+    for (const base of WASM_MIRRORS) {
+        if (await probeWasmBase(base)) return base;
+    }
+    throw new Error('没有可用的 wasm 源');
+}
+
+/**
+ * 加载并创建手势识别器。已创建过就直接返回，方便「重试」只重连摄像头。
+ * @returns {Promise<boolean>}
+ */
+async function ensureLandmarker() {
+    if (handLandmarker) return true;
+
+    try {
+        const vision = await FilesetResolver.forVisionTasks(await pickWasmBase());
+
+        setStatus('正在准备手势模型…');
+        const blobPath = await resolveModelPath();
+
+        handLandmarker = await createLandmarker(vision, blobPath);
+        return true;
+    } catch (err) {
+        console.warn('[tree] 手势模型首次创建失败，改用原始地址重试', err);
+    }
+
+    // 有些环境下 blob: URL 不被 MediaPipe 接受，退回直接用镜像地址
+    try {
+        const vision = await FilesetResolver.forVisionTasks(await pickWasmBase());
+        for (const url of MODEL_MIRRORS) {
+            try {
+                handLandmarker = await createLandmarker(vision, url);
+                return true;
+            } catch (err) {
+                console.warn(`[tree] 模型地址不可用：${url}`, err);
+            }
+        }
+    } catch (err) {
+        console.warn('[tree] 手势引擎初始化失败', err);
+    }
+
+    return false;
+}
+
+/** 先试 GPU（桌面更流畅），个别机器会直接抛错，退回 CPU。 */
+async function createLandmarker(vision, modelAssetPath) {
+    const options = { baseOptions: { modelAssetPath }, runningMode: 'VIDEO', numHands: 1 };
+
+    try {
+        return await HandLandmarker.createFromOptions(vision, {
+            ...options,
+            baseOptions: { modelAssetPath, delegate: 'GPU' },
+        });
+    } catch (gpuErr) {
+        console.warn('[tree] GPU 委托不可用，改用 CPU', gpuErr);
+        return HandLandmarker.createFromOptions(vision, options);
+    }
+}
+
+/* ---------- 面板与重试 ---------- */
+
+/**
+ * 出问题时不要把整个摄像头面板藏起来。
+ *
+ * 藏起来的结果是：用户看不到任何解释，只会觉得「摄像头功能没了」，
+ * 而且状态文字本身就在这个面板里 —— 一起被藏掉了。所以这里保留面板，
+ * 只在里面写清楚原因，并给一个能真点到的「重试」。
+ */
+function showGestureHint(message, withRetry) {
     setStatus(message);
+    if (!withRetry) return;
+
+    const wrapper = document.getElementById('webcam-wrapper');
+    if (!wrapper) return;
+
+    let btn = document.getElementById('webcam-retry');
+    if (!btn) {
+        btn = document.createElement('button');
+        btn.id = 'webcam-retry';
+        btn.type = 'button';
+        btn.textContent = '重试';
+        btn.addEventListener('click', async () => {
+            if (retrying) return;
+            retrying = true;
+            btn.disabled = true;
+            btn.textContent = '重试中…';
+            try {
+                await initGestures();
+            } finally {
+                retrying = false;
+            }
+        });
+        wrapper.appendChild(btn);
+    }
+}
+
+function clearRetryButton() {
+    const btn = document.getElementById('webcam-retry');
+    if (btn) btn.remove();
 }
 
 function predictWebcam() {

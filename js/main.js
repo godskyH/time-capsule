@@ -38,7 +38,7 @@ function boot() {
 
     if (isDemoMode()) return;
 
-    setStatus('正在加载手势模型…');
+    setStatus('正在准备摄像头…');
     initGestures().then((ok) => {
         if (ok) return;
         console.info('[tree] 手势不可用，可用鼠标拖拽旋转、滚轮缩放，T / S 切换形态');
