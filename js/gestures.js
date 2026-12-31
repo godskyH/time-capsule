@@ -141,6 +141,16 @@ async function startCamera() {
 
     setStatus('正在申请摄像头权限…');
 
+    // 浏览器弹授权框后，用户不管它，这个 Promise 会一直挂着 —— 面板就永远
+    // 停在「正在申请权限」，看起来像卡死。所以给个两段式提示：先提醒去点允许，
+    // 再不济就给出可点的「重试」。
+    const hints = [
+        setTimeout(() => setStatus('等待摄像头授权 · 地址栏若有相机图标请点「允许」'), 6000),
+        setTimeout(() => {
+            showGestureHint('还没拿到摄像头 · 点地址栏的相机图标允许，或按「重试」', true);
+        }, 18000),
+    ];
+
     try {
         cameraStream = await navigator.mediaDevices.getUserMedia({
             video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
@@ -158,6 +168,8 @@ async function startCamera() {
         console.warn('[tree] 摄像头不可用', err);
         showGestureHint(cameraErrorMessage(err), true);
         return false;
+    } finally {
+        hints.forEach(clearTimeout);
     }
 }
 
