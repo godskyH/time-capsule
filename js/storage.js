@@ -35,7 +35,16 @@ function openDB() {
             }
         };
 
-        req.onsuccess = () => resolve(req.result);
+        req.onsuccess = () => {
+            resolve(req.result);
+            // 申请「持久化」权限：默认情况下浏览器在存储紧张时可能把 IndexedDB
+            // 清掉（Safari 长时间不访问也会清），申请成功后这块数据就不被自动回收。
+            try {
+                navigator.storage?.persist?.().catch(() => {});
+            } catch {
+                // 老浏览器没有 storage.persist，忽略
+            }
+        };
         // 隐私模式 / 配额受限会走到这里，降级成「不保存」而不是让整个页面报错
         req.onerror = () => {
             console.warn('[tree] IndexedDB 打开失败，本次会话的照片不会被保存', req.error);

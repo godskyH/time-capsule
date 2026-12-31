@@ -36,6 +36,12 @@ export function initUI() {
     window.addEventListener('keydown', onKeyDown);
     setupDragDrop();
 
+    // 照片没存住要当场说清楚，否则用户会以为「存好了」，下次打开发现没了
+    window.addEventListener('photos-saved', (e) => {
+        if (e.detail?.ok) return;
+        showToast('照片没能存住 · 换普通浏览器（别用微信内置/无痕）再放一次');
+    });
+
     if (!isDemoMode() && !hasSeenOnboarding()) toggleOnboarding(true);
 }
 

@@ -231,7 +231,11 @@ export function handleFiles(fileList) {
     });
 
     // 落盘一份，刷新 / 下次打开时自动还原（失败只告警，不影响当前画面）
-    savePhotoFiles(accepted);
+    savePhotoFiles(accepted).then((ok) => {
+        // 手机上的「无痕 / 微信内置浏览器 / 存储配额满」都会走到失败分支，
+        // 这时必须让用户知道：照片只在本页有效，关掉就没了。
+        window.dispatchEvent(new CustomEvent('photos-saved', { detail: { ok } }));
+    });
 
     return accepted.length;
 }
