@@ -3,14 +3,21 @@
  *
  * 两条来源，优先级从高到低：
  *   1. 用户自己选的那首歌（存在 IndexedDB，下次打开自动沿用）
- *   2. 站点自带的默认曲目 ./audio/bgm.mp3
+ *   2. 站点默认曲目：优先走 jsDelivr 镜像，失败再回落到本站 ./audio/bgm.m4a
+ *
+ * 为什么要镜像：这首歌 2.75 MB，GitHub Pages 直连实测只有 ~40 KB/s（要 70 秒才下完），
+ * 音乐迟迟不响；jsDelivr 实测 600 KB/s，几秒就能开始播。
  *
  * 浏览器的自动播放策略不允许页面一打开就出声，所以这里只做「预备好、等第一次
  * 点击/按键再播」。用户如果一直没操作，界面上按钮会显示「音乐 关」，点一下就响。
  */
 import { loadAudioRecord, saveAudioFile } from './storage.js';
 
-const DEFAULT_SRC = './audio/bgm.m4a';
+// 默认曲目的多个源，按速度排序，前一个挂了自动换下一个
+const DEFAULT_SOURCES = [
+    'https://gcore.jsdelivr.net/gh/godskyH/time-capsule@main/audio/bgm.m4a',
+    './audio/bgm.m4a',
+];
 const TARGET_VOLUME = 0.62;
 const FADE_MS = 1400;
 
@@ -21,6 +28,9 @@ let toast = () => {};
 let sourceLabel = '默认曲目';
 let fadeTimer = null;
 let armed = false;
+let usingDefault = true;
+let defaultIndex = 0;
+let wantPlay = false;
 
 export async function initAudio(showToast) {
     toast = showToast || toast;
@@ -34,8 +44,16 @@ export async function initAudio(showToast) {
     el.volume = 0;
 
     el.addEventListener('error', () => {
-        // 默认曲目缺失不该报错刷屏：把按钮变成「选音乐」入口即可
-        console.info('[tree] 未找到默认背景音乐，可点「音乐」自行选一首');
+        // 默认曲目这个源挂了：还有备用源就换下一个，并保住用户刚点的播放意图
+        if (usingDefault && defaultIndex < DEFAULT_SOURCES.length - 1) {
+            defaultIndex += 1;
+            el.src = DEFAULT_SOURCES[defaultIndex];
+            console.info('[tree] 默认音乐切换到备用源', el.src);
+            if (wantPlay) play();
+            return;
+        }
+        // 全都不行：把按钮变成「选音乐」入口即可，不刷错误
+        console.info('[tree] 默认背景音乐不可用，可点「音乐」自行选一首');
         sourceLabel = '未设置';
         updateButton();
     });
@@ -58,6 +76,7 @@ export async function initAudio(showToast) {
         if (!file) return;
 
         const saved = await saveAudioFile(file);
+        usingDefault = false;
         el.src = URL.createObjectURL(file);
         sourceLabel = file.name;
         play();
@@ -67,10 +86,12 @@ export async function initAudio(showToast) {
     // 先看有没有用户自己的歌，没有再用默认曲目
     const saved = await loadAudioRecord();
     if (saved?.blob) {
+        usingDefault = false;
         el.src = URL.createObjectURL(saved.blob);
         sourceLabel = saved.name || '我的音乐';
     } else {
-        el.src = DEFAULT_SRC;
+        usingDefault = true;
+        el.src = DEFAULT_SOURCES[defaultIndex];
     }
 
     updateButton();
@@ -101,6 +122,7 @@ export function toggleMusic() {
 }
 
 function play() {
+    wantPlay = true;
     const p = el.play();
     if (!p) return;
 
@@ -118,6 +140,7 @@ function play() {
 }
 
 function pause() {
+    wantPlay = false;
     fadeTo(0, () => {
         el.pause();
         updateButton();
