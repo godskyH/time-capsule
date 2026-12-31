@@ -123,6 +123,10 @@ export function toggleMusic() {
 
 function play() {
     wantPlay = true;
+    // 流媒体要缓冲几秒才出声，先给个「加载中」反馈，
+    // 否则按钮在缓冲期间一直显示「音乐 关」，看起来像点了没反应
+    if (btn && el.paused) btn.textContent = '音乐 …';
+
     const p = el.play();
     if (!p) return;
 
