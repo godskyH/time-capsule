@@ -105,16 +105,23 @@ function play() {
     if (!p) return;
 
     p.then(() => {
-        fadeTo(TARGET_VOLUME);
+        // 淡入结束后再刷新一次按钮：此时音量才真正大于 0，
+        // 只在开始时刷新的话按钮会一直停在「关」
+        fadeTo(TARGET_VOLUME, updateButton);
         updateButton();
     }).catch(() => {
-        // 被自动播放策略拦住了：保持「关」的状态，等用户点按钮
+        // 被自动播放策略拦住，或这台设备解不了这个音频格式：
+        // 保持「关」的状态，并提示可以换一首本地音乐
         updateButton();
+        toast('音乐没播起来 · 点「音乐」可换一首本地文件');
     });
 }
 
 function pause() {
-    fadeTo(0, () => el.pause());
+    fadeTo(0, () => {
+        el.pause();
+        updateButton();
+    });
     updateButton();
 }
 
@@ -137,7 +144,7 @@ function fadeTo(target, done) {
 
 function updateButton() {
     if (!btn) return;
-    const playing = el && !el.paused && el.volume > 0;
+    const playing = el && !el.paused;
     btn.textContent = playing ? '音乐 开' : '音乐 关';
     btn.classList.toggle('is-on', !!playing);
     btn.title = sourceLabel === '未设置' ? '点一下选择一首本地音乐' : `当前：${sourceLabel} · 点击${playing ? '暂停' : '播放'}`;
@@ -147,4 +154,6 @@ export function setMusicSourceLabel(name) {
     sourceLabel = name;
     updateButton();
 }
+
+
 
