@@ -178,7 +178,8 @@ async function startCamera() {
         return true;
     } catch (err) {
         console.warn('[tree] 摄像头不可用', err);
-        showGestureHint(cameraErrorMessage(err), true);
+        const detail = await describeDevices();
+        showGestureHint(cameraErrorMessage(err, detail), true);
         // 「被占用」这类问题的解法在页面之外：用户关掉微信/会议软件后回到这一页，
         // 顺手帮他再试一次，省得还要自己找「重试」按钮
         retryOnFocusOnce();
@@ -216,7 +217,25 @@ window.addEventListener('pagehide', releaseCamera);
  * 把 getUserMedia 的报错翻译成人话。
  * 这一步很重要：原始报错是 NotAllowedError 这种，用户看了不知道去哪点。
  */
-function cameraErrorMessage(err) {
+/**
+ * 浏览器自己能看到几个摄像头。
+ *
+ * 这个信息决定了排错方向：0 个 = 浏览器根本没拿到设备（驱动/安全软件拦住了
+ * 浏览器进程）；1 个但打不开 = 设备被占或被拦截。
+ */
+async function describeDevices() {
+    try {
+        const list = await navigator.mediaDevices.enumerateDevices();
+        const cams = list.filter((d) => d.kind === 'videoinput');
+        if (!cams.length) return '浏览器没看到摄像头设备';
+        const named = cams.map((c) => c.label).filter(Boolean);
+        return `浏览器看到 ${cams.length} 个摄像头${named.length ? `（${named[0]}）` : '（名称未授权，属正常）'}`;
+    } catch {
+        return '无法枚举设备';
+    }
+}
+
+function cameraErrorMessage(err, detail) {
     switch (err?.name) {
         case 'NotAllowedError':
         case 'PermissionDeniedError':
@@ -224,14 +243,14 @@ function cameraErrorMessage(err) {
             return '摄像头权限被拒绝 · 点地址栏相机图标允许后重试';
         case 'NotFoundError':
         case 'DevicesNotFoundError':
-            return '没检测到摄像头 · 可用鼠标拖拽';
+            return `没检测到摄像头 · ${detail}`;
         case 'NotReadableError':
         case 'TrackStartError':
-            return '摄像头被占用 · 关掉微信/会议/录屏后点重试';
+            return `摄像头打不开 · ${detail} · 多半被占用或安全软件拦截，关掉后点重试`;
         case 'OverconstrainedError':
-            return '摄像头不支持该分辨率 · 点重试';
+            return `摄像头不支持该分辨率 · ${detail} · 点重试`;
         default:
-            return `摄像头打不开（${err?.name || '未知错误'}）· 可用鼠标操作`;
+            return `摄像头打不开（${err?.name || '未知错误'}）· ${detail}`;
     }
 }
 
