@@ -2,9 +2,10 @@
  * 界面：加载遮罩、上传按钮、首次引导、保存图片、快捷键、状态条。
  */
 import { STATE } from './config.js';
-import { handleImageUpload, handleFiles } from './photos.js';
+import { handleImageUpload, handleFiles, clearAllPhotos } from './photos.js';
 import { saveImage } from './capture.js';
 import { isDemoMode } from './demo.js';
+import { initAudio, toggleMusic } from './audio.js';
 
 const SEEN_KEY = 'grand-luxury-tree:onboarded';
 
@@ -26,8 +27,11 @@ export function initUI() {
     document.getElementById('file-input').addEventListener('change', onPick);
     document.getElementById('folder-input').addEventListener('change', onPick);
     document.getElementById('save-btn').addEventListener('click', onSave);
+    document.getElementById('clear-btn').addEventListener('click', onClear);
     document.getElementById('help-btn').addEventListener('click', () => toggleOnboarding(true));
     document.getElementById('onboarding-close').addEventListener('click', () => toggleOnboarding(false));
+
+    initAudio(showToast);
 
     window.addEventListener('keydown', onKeyDown);
     setupDragDrop();
@@ -139,6 +143,29 @@ async function onSave(e) {
     }, 1600);
 }
 
+/* ---------- 清空照片 ---------- */
+
+let clearArmed = false;
+let clearTimer = null;
+
+/** 清空是不可撤销的，所以要点两下：第一下只提示，第二下才真清。 */
+function onClear() {
+    if (!clearArmed) {
+        clearArmed = true;
+        showToast(`再点一次「清空照片」确认 · 会删除胶囊内全部照片`);
+        clearTimeout(clearTimer);
+        clearTimer = setTimeout(() => {
+            clearArmed = false;
+        }, 3600);
+        return;
+    }
+
+    clearArmed = false;
+    clearTimeout(clearTimer);
+    clearAllPhotos();
+    showToast('已清空胶囊里的照片');
+}
+
 /* ---------- 快捷键 ---------- */
 
 function onKeyDown(e) {
@@ -171,6 +198,9 @@ function onKeyDown(e) {
         case 's':
             STATE.mode = 'SCATTER';
             STATE.focusTarget = null;
+            break;
+        case 'm':
+            toggleMusic();
             break;
     }
 }

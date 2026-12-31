@@ -6,6 +6,7 @@ import { CONFIG } from './config.js';
 import { mainGroup } from './scene.js';
 import { Particle, particleSystem } from './particle.js';
 import { createPlaceholderTexture } from './utils.js';
+import { loadPhotoRecords, savePhotoFiles, clearPhotoRecords } from './storage.js';
 
 const photoMeshGroup = new THREE.Group();
 const textureLoader = new THREE.TextureLoader();
@@ -39,12 +40,18 @@ export function photoCount() {
  * manifest.json：文件不存在就静默回退到示例图。
  */
 export async function loadInitialPhotos() {
-    const local = await readManifest();
+    // 优先恢复「你自己放进去过」的照片：它们存在 IndexedDB 里，刷新后仍然在。
+    const saved = await loadPhotoRecords();
 
-    if (local.length) {
-        await Promise.all(local.map((name) => loadPhoto(`./images/${name}`)));
+    if (saved.length) {
+        await Promise.all(saved.map((row) => loadBlobPhoto(row.blob)));
     } else {
-        await Promise.all(CONFIG.preload.fallbackImages.map((url) => loadPhoto(url)));
+        const local = await readManifest();
+        if (local.length) {
+            await Promise.all(local.map((name) => loadPhoto(`./images/${name}`)));
+        } else {
+            await Promise.all(CONFIG.preload.fallbackImages.map((url) => loadPhoto(url)));
+        }
     }
 
     // 一张都没加载成功（离线、或者外链图床挂了）就用本地生成的占位图兜底
@@ -81,6 +88,27 @@ function loadPhoto(url) {
             undefined,
             () => {
                 console.warn(`[tree] 照片加载失败：${url}`);
+                resolve(false);
+            }
+        );
+    });
+}
+
+/** 从 IndexedDB 里存下的 Blob 还原一张照片。 */
+function loadBlobPhoto(blob) {
+    return new Promise((resolve) => {
+        const url = URL.createObjectURL(blob);
+        textureLoader.load(
+            url,
+            (texture) => {
+                texture.colorSpace = THREE.SRGBColorSpace;
+                addPhotoToScene(texture);
+                URL.revokeObjectURL(url);
+                resolve(true);
+            },
+            undefined,
+            () => {
+                URL.revokeObjectURL(url);
                 resolve(false);
             }
         );
@@ -202,7 +230,31 @@ export function handleFiles(fileList) {
         );
     });
 
+    // 落盘一份，刷新 / 下次打开时自动还原（失败只告警，不影响当前画面）
+    savePhotoFiles(accepted);
+
     return accepted.length;
+}
+
+/** 清空胶囊里的照片，同时抹掉已保存的记录。 */
+export function clearAllPhotos() {
+    for (let i = particleSystem.length - 1; i >= 0; i--) {
+        if (particleSystem[i].type === 'PHOTO') particleSystem.splice(i, 1);
+    }
+
+    photoMeshGroup.children.slice().forEach((group) => {
+        group.traverse((obj) => {
+            // 框体材质是全局共享的，不能 dispose；只回收每张照片自己的贴图和材质
+            if (obj.isMesh && obj.material && obj.material !== FRAME_MAT) {
+                obj.material.map?.dispose();
+                obj.material.dispose();
+            }
+        });
+        photoMeshGroup.remove(group);
+    });
+
+    clearPhotoRecords();
+    queueLayout();
 }
 
 export function handleImageUpload(event) {
